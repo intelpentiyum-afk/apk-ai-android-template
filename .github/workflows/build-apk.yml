@@ -152,6 +152,27 @@ jobs:
           print(f"Generated {out_path} with {len(elements)} elements")
           EOF
 
+      - name: Normalize MainActivity.kt
+        run: |
+          MAIN_KT=$(find app/src/main -name "MainActivity.kt" | head -n 1 || true)
+          if [ -n "$MAIN_KT" ]; then
+            PKG=$(grep -oE '^package [a-zA-Z0-9_.]+' "$MAIN_KT" | head -n 1 || true)
+            cat <<EOF > "$MAIN_KT"
+          ${PKG:-package com.example.apkai}
+
+          import android.os.Bundle
+          import androidx.appcompat.app.AppCompatActivity
+
+          class MainActivity : AppCompatActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_main)
+              }
+          }
+          EOF
+            echo "Normalized $MAIN_KT"
+          fi
+
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
 
