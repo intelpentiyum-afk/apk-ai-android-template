@@ -1,0 +1,45 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      appName:
+        description: "Application name"
+        required: false
+        default: "APK-AI App"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+
+      - name: Update app name
+        run: |
+          APP_NAME="${{ inputs.appName }}"
+          if [ -n "$APP_NAME" ]; then
+            ESCAPED_NAME=$(printf '%s' "$APP_NAME" | sed 's/[&/\]/\&/g')
+            sed -i "s|<string name=\"app_name\">.*</string>|<string name=\"app_name\">${ESCAPED_NAME}</string>|" app/src/main/res/values/strings.xml
+          fi
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
