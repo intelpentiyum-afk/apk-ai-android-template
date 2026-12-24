@@ -1,4 +1,53 @@
-- name: Generate layout from editor elements
+name: Build APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      appName:
+        description: "Application name"
+        required: false
+        default: "APK-AI App"
+      elementsJson:
+        description: "JSON array of canvas elements"
+        required: false
+        default: "[]"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.5"
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "Using SDK_ROOT=$SDK_ROOT"
+          SDKMANAGER=$(find "$SDK_ROOT" -name "sdkmanager" -type f 2>/dev/null | head -n 1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses || true
+          fi
+
+      - name: Update app name
+        run: |
+          APP_NAME="${{ inputs.appName }}"
+          if [ -n "$APP_NAME" ]; then
+            ESCAPED_NAME=$(printf '%s' "$APP_NAME" | sed 's/[&/\]/\\&/g')
+            sed -i "s|<string name=\"app_name\">.*</string>|<string name=\"app_name\">${ESCAPED_NAME}</string>|" app/src/main/res/values/strings.xml
+          fi
+
+      - name: Generate layout from editor elements
         env:
           ELEMENTS_JSON: ${{ inputs.elementsJson }}
         run: |
@@ -150,3 +199,33 @@
               f.write(layout_xml)
           print(f"Generated {out_path} with {len(elements)} elements")
           EOF
+
+      - name: Normalize MainActivity.kt
+        run: |
+          MAIN_KT=$(find app/src/main -name "MainActivity.kt" | head -n 1 || true)
+          if [ -n "$MAIN_KT" ]; then
+            PKG=$(grep -oE '^package [a-zA-Z0-9_.]+' "$MAIN_KT" | head -n 1 || true)
+            cat <<EOF > "$MAIN_KT"
+          ${PKG:-package com.example.apkai}
+
+          import android.os.Bundle
+          import androidx.appcompat.app.AppCompatActivity
+
+          class MainActivity : AppCompatActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_main)
+              }
+          }
+          EOF
+            echo "Normalized $MAIN_KT"
+          fi
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
