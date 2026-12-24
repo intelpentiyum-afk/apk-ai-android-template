@@ -26,9 +26,10 @@ jobs:
           java-version: "17"
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.5"
+          cache-read-only: false
 
       - name: Accept Android SDK licenses
         run: |
@@ -82,7 +83,6 @@ jobs:
               except Exception:
                   return default
 
-          # Editor kanvasi: 320x540 -> 360dp kenglikka nisbatlab masshtablash
           CANVAS_W = 320.0
           TARGET_W = 360.0
           scale = TARGET_W / CANVAS_W
@@ -399,7 +399,15 @@ jobs:
           fi
 
       - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+        run: |
+          for i in 1 2 3; do
+            if gradle assembleDebug --no-daemon; then
+              exit 0
+            fi
+            echo "Gradle build failed on attempt $i, retrying in 15s..."
+            sleep 15
+          done
+          exit 1
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
