@@ -1,53 +1,4 @@
-name: Build APK
-
-on:
-  workflow_dispatch:
-    inputs:
-      appName:
-        description: "Application name"
-        required: false
-        default: "APK-AI App"
-      elementsJson:
-        description: "JSON array of canvas elements"
-        required: false
-        default: "[]"
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: "temurin"
-          java-version: "17"
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: "8.5"
-
-      - name: Accept Android SDK licenses
-        run: |
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "Using SDK_ROOT=$SDK_ROOT"
-          SDKMANAGER=$(find "$SDK_ROOT" -name "sdkmanager" -type f 2>/dev/null | head -n 1 || true)
-          if [ -n "$SDKMANAGER" ]; then
-            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses || true
-          fi
-
-      - name: Update app name
-        run: |
-          APP_NAME="${{ inputs.appName }}"
-          if [ -n "$APP_NAME" ]; then
-            ESCAPED_NAME=$(printf '%s' "$APP_NAME" | sed 's/[&/\]/\\&/g')
-            sed -i "s|<string name=\"app_name\">.*</string>|<string name=\"app_name\">${ESCAPED_NAME}</string>|" app/src/main/res/values/strings.xml
-          fi
-
-      - name: Generate layout from editor elements
+- name: Generate layout from editor elements
         env:
           ELEMENTS_JSON: ${{ inputs.elementsJson }}
         run: |
@@ -67,22 +18,49 @@ jobs:
                   return val
               return default
 
+          def num(val, default, min_v=0, max_v=2000):
+              try:
+                  n = int(float(val))
+                  return max(min_v, min(max_v, n))
+              except Exception:
+                  return default
+
+          # Editor kanvasi: 320x540 -> 360dp kenglikka nisbatlab masshtablash
+          CANVAS_W = 320.0
+          TARGET_W = 360.0
+          scale = TARGET_W / CANVAS_W
+
           children = []
           for el in elements:
               el_type = el.get("type", "text")
-              text = sax.escape(str(el.get("text", "") or ""))
+              raw_text = str(el.get("text", "") or "")
+              text = sax.escape(raw_text)
               text_color = hex_color(el.get("textColor"), "#0f172a")
               bg_color = el.get("bgColor", "transparent")
-              font_size = int(el.get("fontSize") or 16)
-              font_size = max(12, min(36, font_size))
+              font_size = max(12, min(36, num(el.get("fontSize"), 16, 12, 36)))
+
+              x = num(el.get("x"), 0, 0, 600)
+              y = num(el.get("y"), 0, 0, 1200)
+              w = num(el.get("width"), 120, 12, 600)
+              h = num(el.get("height"), 40, 2, 1200)
+
+              left_dp = int(round(x * scale))
+              top_dp = int(round(y * scale))
+              w_dp = int(round(w * scale))
+              h_dp = int(round(h * scale))
+
+              pos_attrs = (
+                  f'        android:layout_width="{w_dp}dp"\n'
+                  f'        android:layout_height="{h_dp}dp"\n'
+                  f'        android:layout_marginStart="{left_dp}dp"\n'
+                  f'        android:layout_marginTop="{top_dp}dp"'
+              )
 
               if el_type == "button":
                   btn_bg = hex_color(bg_color if bg_color != "transparent" else "#059669", "#059669")
                   children.append(
                       f'    <Button\n'
-                      f'        android:layout_width="match_parent"\n'
-                      f'        android:layout_height="wrap_content"\n'
-                      f'        android:layout_marginTop="12dp"\n'
+                      f'{pos_attrs}\n'
                       f'        android:backgroundTint="{btn_bg}"\n'
                       f'        android:text="{text or "Tugma"}"\n'
                       f'        android:textColor="{text_color}"\n'
@@ -90,31 +68,31 @@ jobs:
                   )
               elif el_type == "card":
                   card_bg = hex_color(bg_color if bg_color != "transparent" else "#f1f5f9", "#f1f5f9")
-                  children.append(
-                      f'    <LinearLayout\n'
-                      f'        android:layout_width="match_parent"\n'
-                      f'        android:layout_height="wrap_content"\n'
-                      f'        android:layout_marginTop="12dp"\n'
-                      f'        android:background="{card_bg}"\n'
-                      f'        android:orientation="vertical"\n'
-                      f'        android:padding="16dp">\n'
-                      f'        <TextView\n'
+                  label_xml = (
+                      f'\n        <TextView\n'
                       f'            android:layout_width="wrap_content"\n'
                       f'            android:layout_height="wrap_content"\n'
-                      f'            android:text="{text or "Karta"}"\n'
+                      f'            android:text="{text}"\n'
                       f'            android:textColor="{text_color}"\n'
-                      f'            android:textSize="{font_size}sp" />\n'
+                      f'            android:textSize="{font_size}sp" />'
+                      if raw_text.strip() else ""
+                  )
+                  children.append(
+                      f'    <LinearLayout\n'
+                      f'{pos_attrs}\n'
+                      f'        android:background="{card_bg}"\n'
+                      f'        android:orientation="vertical"\n'
+                      f'        android:padding="8dp">{label_xml}\n'
                       f'    </LinearLayout>'
                   )
               else:
                   bg_attr = ""
                   if isinstance(bg_color, str) and len(bg_color) == 7 and bg_color.startswith("#"):
-                      bg_attr = f'\n        android:background="{bg_color}"\n        android:padding="8dp"'
+                      bg_attr = f'\n        android:background="{bg_color}"'
                   children.append(
                       f'    <TextView\n'
-                      f'        android:layout_width="match_parent"\n'
-                      f'        android:layout_height="wrap_content"\n'
-                      f'        android:layout_marginTop="12dp"\n'
+                      f'{pos_attrs}\n'
+                      f'        android:gravity="center"\n'
                       f'        android:text="{text}"\n'
                       f'        android:textColor="{text_color}"\n'
                       f'        android:textSize="{font_size}sp"{bg_attr} />'
@@ -125,6 +103,7 @@ jobs:
                   '    <TextView\n'
                   '        android:layout_width="wrap_content"\n'
                   '        android:layout_height="wrap_content"\n'
+                  '        android:layout_margin="20dp"\n'
                   '        android:text="@string/app_name"\n'
                   '        android:textSize="24sp"\n'
                   '        android:textStyle="bold" />'
@@ -136,13 +115,12 @@ jobs:
               '    android:layout_width="match_parent"\n'
               '    android:layout_height="match_parent"\n'
               '    android:fillViewport="true">\n'
-              '    <LinearLayout\n'
+              '    <RelativeLayout\n'
               '        android:layout_width="match_parent"\n'
               '        android:layout_height="wrap_content"\n'
-              '        android:orientation="vertical"\n'
-              '        android:padding="20dp">\n'
+              '        android:padding="8dp">\n'
               + "\n".join(children)
-              + '\n    </LinearLayout>\n'
+              + '\n    </RelativeLayout>\n'
               '</ScrollView>\n'
           )
 
@@ -151,33 +129,3 @@ jobs:
               f.write(layout_xml)
           print(f"Generated {out_path} with {len(elements)} elements")
           EOF
-
-      - name: Normalize MainActivity.kt
-        run: |
-          MAIN_KT=$(find app/src/main -name "MainActivity.kt" | head -n 1 || true)
-          if [ -n "$MAIN_KT" ]; then
-            PKG=$(grep -oE '^package [a-zA-Z0-9_.]+' "$MAIN_KT" | head -n 1 || true)
-            cat <<EOF > "$MAIN_KT"
-          ${PKG:-package com.example.apkai}
-
-          import android.os.Bundle
-          import androidx.appcompat.app.AppCompatActivity
-
-          class MainActivity : AppCompatActivity() {
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  setContentView(R.layout.activity_main)
-              }
-          }
-          EOF
-            echo "Normalized $MAIN_KT"
-          fi
-
-      - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
-
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
