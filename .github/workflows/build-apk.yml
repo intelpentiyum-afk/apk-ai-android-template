@@ -7,8 +7,20 @@ on:
         description: "Application name"
         required: false
         default: "APK-AI App"
+      activePageId:
+        description: "Initial active page ID"
+        required: false
+        default: ""
+      workspaceBg:
+        description: "Workspace background hex color"
+        required: false
+        default: "#0f172a"
+      pagesJson:
+        description: "JSON array of pages [{id, title, bgColor, elements}]"
+        required: false
+        default: "[]"
       elementsJson:
-        description: "JSON array of canvas elements"
+        description: "Fallback JSON array of canvas elements"
         required: false
         default: "[]"
 
@@ -48,20 +60,24 @@ jobs:
             sed -i "s|<string name=\"app_name\">.*</string>|<string name=\"app_name\">${ESCAPED_NAME}</string>|" app/src/main/res/values/strings.xml
           fi
 
-      - name: Generate layout from editor elements
+      - name: Generate multi-page layouts from editor state
         env:
+          PAGES_JSON: ${{ inputs.pagesJson }}
           ELEMENTS_JSON: ${{ inputs.elementsJson }}
+          ACTIVE_PAGE_ID: ${{ inputs.activePageId }}
+          WORKSPACE_BG: ${{ inputs.workspaceBg }}
         run: |
           python3 - <<'EOF'
-          import json, os, xml.sax.saxutils as sax
+          import json, os, re, xml.sax.saxutils as sax
 
-          raw = os.environ.get("ELEMENTS_JSON", "[]")
-          try:
-              elements = json.loads(raw)
-              if not isinstance(elements, list):
-                  elements = []
-          except Exception:
-              elements = []
+          def parse_json_list(raw):
+              if not raw:
+                  return []
+              try:
+                  data = json.loads(raw)
+                  return data if isinstance(data, list) else []
+              except Exception:
+                  return []
 
           def hex_color(val, default="#0f172a"):
               if not isinstance(val, str):
@@ -83,12 +99,53 @@ jobs:
               except Exception:
                   return default
 
+          def safe_id(raw, fallback):
+              s = re.sub(r"[^a-zA-Z0-9_]", "_", str(raw or "")).strip("_").lower()
+              if not s:
+                  s = fallback
+              if s[0].isdigit():
+                  s = f"p_{s}"
+              return s[:48]
+
+          pages_raw = parse_json_list(os.environ.get("PAGES_JSON", "[]"))
+          fallback_elements = parse_json_list(os.environ.get("ELEMENTS_JSON", "[]"))
+          active_page_id_in = (os.environ.get("ACTIVE_PAGE_ID") or "").strip()
+          workspace_bg = hex_color(os.environ.get("WORKSPACE_BG"), "#0f172a")
+
+          pages = []
+          if pages_raw:
+              for i, p in enumerate(pages_raw):
+                  if not isinstance(p, dict):
+                      continue
+                  pid = str(p.get("id") or f"page_{i + 1}")
+                  elems = p.get("elements")
+                  if not isinstance(elems, list):
+                      elems = []
+                  pages.append({
+                      "id": pid,
+                      "title": str(p.get("title") or f"Sahifa {i + 1}"),
+                      "bgColor": hex_color(p.get("bgColor") or p.get("workspaceBg"), workspace_bg),
+                      "elements": elems,
+                  })
+
+          if not pages:
+              pages.append({
+                  "id": active_page_id_in or "page_main",
+                  "title": "Asosiy",
+                  "bgColor": workspace_bg,
+                  "elements": fallback_elements,
+              })
+
           CANVAS_W = 320.0
           TARGET_W = 360.0
           scale = TARGET_W / CANVAS_W
 
+          layout_dir = "app/src/main/res/layout"
           drawable_dir = "app/src/main/res/drawable"
+          assets_dir = "app/src/main/assets"
+          os.makedirs(layout_dir, exist_ok=True)
           os.makedirs(drawable_dir, exist_ok=True)
+          os.makedirs(assets_dir, exist_ok=True)
 
           def write_shape(name, solid_color=None, radius_dp=0, stroke_color=None, stroke_dp=0, transparent=False):
               lines = [
@@ -112,269 +169,333 @@ jobs:
                   f.write("\n".join(lines) + "\n")
               return f"@drawable/{name}"
 
-          children = []
-          idx = 0
+          nav_pages = []
+          shape_counter = 0
 
-          for el in elements:
-              if not isinstance(el, dict):
-                  continue
+          for p_idx, page in enumerate(pages):
+              page_key = safe_id(page["id"], f"page_{p_idx + 1}")
+              layout_name = f"page_{page_key}"
+              children = []
+              routes = []
 
-              el_type = str(el.get("type", "text")).lower()
-              raw_text = str(el.get("text", "") or "")
-              placeholder = sax.escape(str(el.get("placeholder", "") or raw_text or "Matn kiriting"))
-              text = sax.escape(raw_text)
+              for e_idx, el in enumerate(page["elements"]):
+                  if not isinstance(el, dict):
+                      continue
 
-              text_color = hex_color(el.get("textColor"), "#0f172a")
-              bg_raw = el.get("bgColor", "transparent")
-              has_bg = bg_raw not in (None, "", "transparent")
-              bg_color = hex_color(bg_raw, "#e2e8f0") if has_bg else ""
+                  el_type = str(el.get("type", "text")).lower()
+                  raw_text = str(el.get("text", "") or "")
+                  placeholder = sax.escape(str(el.get("placeholder", "") or raw_text or "Matn kiriting"))
+                  text = sax.escape(raw_text)
 
-              border_raw = el.get("borderColor") or el.get("strokeColor")
-              border_color = hex_color(border_raw, "#cbd5e1") if border_raw else ""
-              border_w = num(el.get("borderWidth") or el.get("strokeWidth"), 0, 0, 12)
-              border_dp = int(round(border_w * scale)) if border_w > 0 else 0
+                  text_color = hex_color(el.get("textColor"), "#0f172a")
+                  bg_raw = el.get("bgColor", "transparent")
+                  has_bg = bg_raw not in (None, "", "transparent")
+                  bg_color = hex_color(bg_raw, "#e2e8f0") if has_bg else ""
 
-              font_size = max(12, min(36, num(el.get("fontSize"), 16, 12, 36)))
+                  border_raw = el.get("borderColor") or el.get("strokeColor")
+                  border_color = hex_color(border_raw, "#cbd5e1") if border_raw else ""
+                  border_w = num(el.get("borderWidth") or el.get("strokeWidth"), 0, 0, 12)
+                  border_dp = int(round(border_w * scale)) if border_w > 0 else 0
 
-              x = num(el.get("x"), 0, 0, 600)
-              y = num(el.get("y"), 0, 0, 1200)
-              w = num(el.get("width"), 120, 4, 600)
-              h = num(el.get("height"), 40, 1, 1200)
+                  font_size = max(12, min(36, num(el.get("fontSize"), 16, 12, 36)))
 
-              left_dp = int(round(x * scale))
-              top_dp = int(round(y * scale))
-              w_dp = int(round(w * scale))
-              h_dp = int(round(h * scale))
+                  x = num(el.get("x"), 0, 0, 600)
+                  y = num(el.get("y"), 0, 0, 1200)
+                  w = num(el.get("width"), 120, 4, 600)
+                  h = num(el.get("height"), 40, 1, 1200)
 
-              raw_radius = el.get("borderRadius")
-              if raw_radius is None:
-                  raw_radius = el.get("radius", 0)
-              radius_px = num(raw_radius, 0, 0, 300)
-              radius_dp = int(round(radius_px * scale))
+                  left_dp = int(round(x * scale))
+                  top_dp = int(round(y * scale))
+                  w_dp = int(round(w * scale))
+                  h_dp = int(round(h * scale))
 
-              if radius_dp == 0 and abs(w_dp - h_dp) <= 6 and w_dp <= 80 and el_type in ("card", "image"):
-                  radius_dp = max(w_dp, h_dp) // 2
+                  raw_radius = el.get("borderRadius")
+                  if raw_radius is None:
+                      raw_radius = el.get("radius", 0)
+                  radius_px = num(raw_radius, 0, 0, 300)
+                  radius_dp = int(round(radius_px * scale))
 
-              shape_name = f"bg_el_{idx}"
-              idx += 1
+                  if radius_dp == 0 and abs(w_dp - h_dp) <= 6 and w_dp <= 80 and el_type in ("card", "image"):
+                      radius_dp = max(w_dp, h_dp) // 2
 
-              pos_attrs = (
-                  f'        android:layout_width="{w_dp}dp"\n'
-                  f'        android:layout_height="{h_dp}dp"\n'
-                  f'        android:layout_alignParentStart="true"\n'
-                  f'        android:layout_alignParentTop="true"\n'
-                  f'        android:layout_marginStart="{left_dp}dp"\n'
-                  f'        android:layout_marginTop="{top_dp}dp"'
-              )
+                  shape_name = f"bg_el_{shape_counter}"
+                  shape_counter += 1
 
-              if el_type == "button":
-                  btn_bg = bg_color or "#059669"
-                  btn_radius = radius_dp if radius_dp > 0 else 8
-                  bg_drawable = write_shape(
-                      shape_name,
-                      solid_color=btn_bg,
-                      radius_dp=btn_radius,
-                      stroke_color=border_color or None,
-                      stroke_dp=border_dp,
-                  )
-                  children.append(
-                      f'    <Button\n'
-                      f'{pos_attrs}\n'
-                      f'        android:background="{bg_drawable}"\n'
-                      f'        android:text="{text or "Tugma"}"\n'
-                      f'        android:textColor="{text_color}"\n'
-                      f'        android:textSize="{font_size}sp" />'
-                  )
-              elif el_type == "input":
-                  inp_bg = bg_color or "#ffffff"
-                  inp_radius = radius_dp if radius_dp > 0 else 8
-                  inp_stroke = border_color or "#94a3b8"
-                  inp_stroke_dp = border_dp if border_dp > 0 else 1
-                  bg_drawable = write_shape(
-                      shape_name,
-                      solid_color=inp_bg,
-                      radius_dp=inp_radius,
-                      stroke_color=inp_stroke,
-                      stroke_dp=inp_stroke_dp,
-                  )
-                  children.append(
-                      f'    <EditText\n'
-                      f'{pos_attrs}\n'
-                      f'        android:background="{bg_drawable}"\n'
-                      f'        android:hint="{placeholder}"\n'
-                      f'        android:inputType="text"\n'
-                      f'        android:paddingHorizontal="12dp"\n'
-                      f'        android:text="{text}"\n'
-                      f'        android:textColor="{text_color}"\n'
-                      f'        android:textColorHint="#64748b"\n'
-                      f'        android:textSize="{font_size}sp" />'
-                  )
-              elif el_type == "divider":
-                  div_bg = bg_color or border_color or "#cbd5e1"
-                  div_h = max(1, min(h_dp, 8))
-                  bg_drawable = write_shape(shape_name, solid_color=div_bg, radius_dp=radius_dp)
-                  children.append(
-                      f'    <View\n'
+                  el_id = safe_id(el.get("id"), f"el_{p_idx}_{e_idx}")
+                  view_id_attr = f'        android:id="@+id/{el_id}"\n'
+
+                  pos_attrs = (
                       f'        android:layout_width="{w_dp}dp"\n'
-                      f'        android:layout_height="{div_h}dp"\n'
+                      f'        android:layout_height="{h_dp}dp"\n'
                       f'        android:layout_alignParentStart="true"\n'
                       f'        android:layout_alignParentTop="true"\n'
                       f'        android:layout_marginStart="{left_dp}dp"\n'
-                      f'        android:layout_marginTop="{top_dp}dp"\n'
-                      f'        android:background="{bg_drawable}" />'
+                      f'        android:layout_marginTop="{top_dp}dp"'
                   )
-              elif el_type == "card":
-                  card_bg = bg_color or "#f1f5f9"
-                  bg_drawable = write_shape(
-                      shape_name,
-                      solid_color=card_bg,
-                      radius_dp=radius_dp,
-                      stroke_color=border_color or None,
-                      stroke_dp=border_dp,
-                  )
-                  label_xml = (
-                      f'\n        <TextView\n'
-                      f'            android:layout_width="wrap_content"\n'
-                      f'            android:layout_height="wrap_content"\n'
-                      f'            android:text="{text}"\n'
-                      f'            android:textColor="{text_color}"\n'
-                      f'            android:textSize="{font_size}sp" />'
-                      if raw_text.strip() else ""
-                  )
-                  children.append(
-                      f'    <LinearLayout\n'
-                      f'{pos_attrs}\n'
-                      f'        android:background="{bg_drawable}"\n'
-                      f'        android:gravity="center"\n'
-                      f'        android:orientation="vertical"\n'
-                      f'        android:padding="6dp">{label_xml}\n'
-                      f'    </LinearLayout>'
-                  )
-              elif el_type == "image":
-                  img_bg = bg_color or "#e2e8f0"
-                  bg_drawable = write_shape(
-                      shape_name,
-                      solid_color=img_bg,
-                      radius_dp=radius_dp,
-                      stroke_color=border_color or None,
-                      stroke_dp=border_dp,
-                  )
-                  children.append(
-                      f'    <ImageView\n'
-                      f'{pos_attrs}\n'
-                      f'        android:background="{bg_drawable}"\n'
-                      f'        android:contentDescription="{text or "Rasm"}"\n'
-                      f'        android:scaleType="centerCrop" />'
-                  )
-              elif el_type == "switch":
-                  children.append(
-                      f'    <Switch\n'
-                      f'{pos_attrs}\n'
-                      f'        android:text="{text or "Yoqish"}"\n'
-                      f'        android:textColor="{text_color}"\n'
-                      f'        android:textSize="{font_size}sp" />'
-                  )
-              elif el_type == "checkbox":
-                  children.append(
-                      f'    <CheckBox\n'
-                      f'{pos_attrs}\n'
-                      f'        android:text="{text or "Belgilash"}"\n'
-                      f'        android:textColor="{text_color}"\n'
-                      f'        android:textSize="{font_size}sp" />'
-                  )
-              elif el_type == "progress":
-                  children.append(
-                      f'    <ProgressBar\n'
-                      f'        style="?android:attr/progressBarStyleHorizontal"\n'
-                      f'{pos_attrs}\n'
-                      f'        android:max="100"\n'
-                      f'        android:progress="60" />'
-                  )
-              elif el_type == "slider":
-                  children.append(
-                      f'    <SeekBar\n'
-                      f'{pos_attrs}\n'
-                      f'        android:max="100"\n'
-                      f'        android:progress="50" />'
-                  )
-              elif el_type == "spacer":
-                  children.append(
-                      f'    <View\n'
-                      f'{pos_attrs}\n'
-                      f'        android:background="#00000000" />'
-                  )
-              elif el_type == "badge":
-                  badge_bg = bg_color or "#4f46e5"
-                  badge_radius = radius_dp if radius_dp > 0 else 999
-                  bg_drawable = write_shape(
-                      shape_name,
-                      solid_color=badge_bg,
-                      radius_dp=badge_radius,
-                      stroke_color=border_color or None,
-                      stroke_dp=border_dp,
-                  )
-                  children.append(
-                      f'    <TextView\n'
-                      f'{pos_attrs}\n'
-                      f'        android:background="{bg_drawable}"\n'
-                      f'        android:gravity="center"\n'
-                      f'        android:paddingHorizontal="10dp"\n'
-                      f'        android:text="{text or "Yangi"}"\n'
-                      f'        android:textColor="{text_color}"\n'
-                      f'        android:textSize="{max(10, font_size - 2)}sp" />'
-                  )
-              else:
-                  if has_bg or border_dp > 0 or radius_dp > 0:
+
+                  target_page_id = el.get("targetPageId")
+                  if target_page_id and el_type in ("button", "card", "badge", "image", "text"):
+                      routes.append({
+                          "viewId": el_id,
+                          "targetPageId": str(target_page_id),
+                      })
+
+                  if el_type == "button":
+                      btn_bg = bg_color or "#059669"
+                      btn_radius = radius_dp if radius_dp > 0 else 8
                       bg_drawable = write_shape(
                           shape_name,
-                          solid_color=bg_color if has_bg else None,
+                          solid_color=btn_bg,
+                          radius_dp=btn_radius,
+                          stroke_color=border_color or None,
+                          stroke_dp=border_dp,
+                      )
+                      children.append(
+                          f'    <Button\n'
+                          f'{view_id_attr}'
+                          f'{pos_attrs}\n'
+                          f'        android:background="{bg_drawable}"\n'
+                          f'        android:text="{text or "Tugma"}"\n'
+                          f'        android:textColor="{text_color}"\n'
+                          f'        android:textSize="{font_size}sp" />'
+                      )
+                  elif el_type == "input":
+                      inp_bg = bg_color or "#ffffff"
+                      inp_radius = radius_dp if radius_dp > 0 else 8
+                      inp_stroke = border_color or "#94a3b8"
+                      inp_stroke_dp = border_dp if border_dp > 0 else 1
+                      bg_drawable = write_shape(
+                          shape_name,
+                          solid_color=inp_bg,
+                          radius_dp=inp_radius,
+                          stroke_color=inp_stroke,
+                          stroke_dp=inp_stroke_dp,
+                      )
+                      children.append(
+                          f'    <EditText\n'
+                          f'{view_id_attr}'
+                          f'{pos_attrs}\n'
+                          f'        android:background="{bg_drawable}"\n'
+                          f'        android:hint="{placeholder}"\n'
+                          f'        android:inputType="text"\n'
+                          f'        android:paddingHorizontal="12dp"\n'
+                          f'        android:text="{text}"\n'
+                          f'        android:textColor="{text_color}"\n'
+                          f'        android:textColorHint="#64748b"\n'
+                          f'        android:textSize="{font_size}sp" />'
+                      )
+                  elif el_type == "divider":
+                      div_bg = bg_color or border_color or "#cbd5e1"
+                      div_h = max(1, min(h_dp, 8))
+                      bg_drawable = write_shape(shape_name, solid_color=div_bg, radius_dp=radius_dp)
+                      children.append(
+                          f'    <View\n'
+                          f'{view_id_attr}'
+                          f'        android:layout_width="{w_dp}dp"\n'
+                          f'        android:layout_height="{div_h}dp"\n'
+                          f'        android:layout_alignParentStart="true"\n'
+                          f'        android:layout_alignParentTop="true"\n'
+                          f'        android:layout_marginStart="{left_dp}dp"\n'
+                          f'        android:layout_marginTop="{top_dp}dp"\n'
+                          f'        android:background="{bg_drawable}" />'
+                      )
+                  elif el_type == "card":
+                      card_bg = bg_color or "#f1f5f9"
+                      bg_drawable = write_shape(
+                          shape_name,
+                          solid_color=card_bg,
                           radius_dp=radius_dp,
                           stroke_color=border_color or None,
                           stroke_dp=border_dp,
-                          transparent=not has_bg,
                       )
-                      bg_attr = f'\n        android:background="{bg_drawable}"'
+                      label_xml = (
+                          f'\n        <TextView\n'
+                          f'            android:layout_width="wrap_content"\n'
+                          f'            android:layout_height="wrap_content"\n'
+                          f'            android:text="{text}"\n'
+                          f'            android:textColor="{text_color}"\n'
+                          f'            android:textSize="{font_size}sp" />'
+                          if raw_text.strip() else ""
+                      )
+                      children.append(
+                          f'    <LinearLayout\n'
+                          f'{view_id_attr}'
+                          f'{pos_attrs}\n'
+                          f'        android:background="{bg_drawable}"\n'
+                          f'        android:gravity="center"\n'
+                          f'        android:orientation="vertical"\n'
+                          f'        android:padding="6dp">{label_xml}\n'
+                          f'    </LinearLayout>'
+                      )
+                  elif el_type == "image":
+                      img_bg = bg_color or "#e2e8f0"
+                      bg_drawable = write_shape(
+                          shape_name,
+                          solid_color=img_bg,
+                          radius_dp=radius_dp,
+                          stroke_color=border_color or None,
+                          stroke_dp=border_dp,
+                      )
+                      children.append(
+                          f'    <ImageView\n'
+                          f'{view_id_attr}'
+                          f'{pos_attrs}\n'
+                          f'        android:background="{bg_drawable}"\n'
+                          f'        android:contentDescription="{text or "Rasm"}"\n'
+                          f'        android:scaleType="centerCrop" />'
+                      )
+                  elif el_type == "switch":
+                      children.append(
+                          f'    <Switch\n'
+                          f'{view_id_attr}'
+                          f'{pos_attrs}\n'
+                          f'        android:text="{text or "Yoqish"}"\n'
+                          f'        android:textColor="{text_color}"\n'
+                          f'        android:textSize="{font_size}sp" />'
+                      )
+                  elif el_type == "checkbox":
+                      children.append(
+                          f'    <CheckBox\n'
+                          f'{view_id_attr}'
+                          f'{pos_attrs}\n'
+                          f'        android:text="{text or "Belgilash"}"\n'
+                          f'        android:textColor="{text_color}"\n'
+                          f'        android:textSize="{font_size}sp" />'
+                      )
+                  elif el_type == "progress":
+                      children.append(
+                          f'    <ProgressBar\n'
+                          f'        style="?android:attr/progressBarStyleHorizontal"\n'
+                          f'{view_id_attr}'
+                          f'{pos_attrs}\n'
+                          f'        android:max="100"\n'
+                          f'        android:progress="60" />'
+                      )
+                  elif el_type == "slider":
+                      children.append(
+                          f'    <SeekBar\n'
+                          f'{view_id_attr}'
+                          f'{pos_attrs}\n'
+                          f'        android:max="100"\n'
+                          f'        android:progress="50" />'
+                      )
+                  elif el_type == "spacer":
+                      children.append(
+                          f'    <View\n'
+                          f'{view_id_attr}'
+                          f'{pos_attrs}\n'
+                          f'        android:background="#00000000" />'
+                      )
+                  elif el_type == "badge":
+                      badge_bg = bg_color or "#4f46e5"
+                      badge_radius = radius_dp if radius_dp > 0 else 999
+                      bg_drawable = write_shape(
+                          shape_name,
+                          solid_color=badge_bg,
+                          radius_dp=badge_radius,
+                          stroke_color=border_color or None,
+                          stroke_dp=border_dp,
+                      )
+                      children.append(
+                          f'    <TextView\n'
+                          f'{view_id_attr}'
+                          f'{pos_attrs}\n'
+                          f'        android:background="{bg_drawable}"\n'
+                          f'        android:gravity="center"\n'
+                          f'        android:paddingHorizontal="10dp"\n'
+                          f'        android:text="{text or "Yangi"}"\n'
+                          f'        android:textColor="{text_color}"\n'
+                          f'        android:textSize="{max(10, font_size - 2)}sp" />'
+                      )
                   else:
                       bg_attr = ""
+                      if has_bg or border_dp > 0 or radius_dp > 0:
+                          bg_drawable = write_shape(
+                              shape_name,
+                              solid_color=bg_color if has_bg else None,
+                              radius_dp=radius_dp,
+                              stroke_color=border_color or None,
+                              stroke_dp=border_dp,
+                              transparent=not has_bg,
+                          )
+                          bg_attr = f'\n        android:background="{bg_drawable}"'
+                      children.append(
+                          f'    <TextView\n'
+                          f'{view_id_attr}'
+                          f'{pos_attrs}\n'
+                          f'        android:gravity="center"\n'
+                          f'        android:text="{text}"\n'
+                          f'        android:textColor="{text_color}"\n'
+                          f'        android:textSize="{font_size}sp"{bg_attr} />'
+                      )
+
+              if not children:
                   children.append(
                       f'    <TextView\n'
-                      f'{pos_attrs}\n'
-                      f'        android:gravity="center"\n'
-                      f'        android:text="{text}"\n'
-                      f'        android:textColor="{text_color}"\n'
-                      f'        android:textSize="{font_size}sp"{bg_attr} />'
+                      f'        android:layout_width="wrap_content"\n'
+                      f'        android:layout_height="wrap_content"\n'
+                      f'        android:layout_margin="20dp"\n'
+                      f'        android:text="{sax.escape(page["title"])}"\n'
+                      f'        android:textColor="#e2e8f0"\n'
+                      f'        android:textSize="22sp"\n'
+                      f'        android:textStyle="bold" />'
                   )
 
-          if not children:
-              children.append(
-                  '    <TextView\n'
-                  '        android:layout_width="wrap_content"\n'
+              page_xml = (
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"\n'
+                  '    android:layout_width="match_parent"\n'
+                  '    android:layout_height="match_parent"\n'
+                  f'    android:background="{page["bgColor"]}"\n'
+                  '    android:fillViewport="true">\n'
+                  '    <RelativeLayout\n'
+                  '        android:layout_width="match_parent"\n'
                   '        android:layout_height="wrap_content"\n'
-                  '        android:layout_margin="20dp"\n'
-                  '        android:text="@string/app_name"\n'
-                  '        android:textSize="24sp"\n'
-                  '        android:textStyle="bold" />'
+                  '        android:padding="8dp">\n'
+                  + "\n".join(children)
+                  + '\n    </RelativeLayout>\n'
+                  '</ScrollView>\n'
               )
+              with open(os.path.join(layout_dir, f"{layout_name}.xml"), "w", encoding="utf-8") as f:
+                  f.write(page_xml)
 
-          layout_xml = (
-              '<?xml version="1.0" encoding="utf-8"?>\n'
-              '<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"\n'
-              '    android:layout_width="match_parent"\n'
-              '    android:layout_height="match_parent"\n'
-              '    android:fillViewport="true">\n'
-              '    <RelativeLayout\n'
-              '        android:layout_width="match_parent"\n'
-              '        android:layout_height="wrap_content"\n'
-              '        android:padding="8dp">\n'
-              + "\n".join(children)
-              + '\n    </RelativeLayout>\n'
-              '</ScrollView>\n'
+              nav_pages.append({
+                  "id": page["id"],
+                  "layout": layout_name,
+                  "routes": routes,
+              })
+
+          includes = "\n".join(
+              f'        <include layout="@layout/{p["layout"]}" />'
+              for p in nav_pages
           )
+          main_xml = (
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              '<ViewFlipper xmlns:android="http://schemas.android.com/apk/res/android"\n'
+              '    android:id="@+id/page_flipper"\n'
+              '    android:layout_width="match_parent"\n'
+              '    android:layout_height="match_parent">\n'
+              f'{includes}\n'
+              '</ViewFlipper>\n'
+          )
+          with open(os.path.join(layout_dir, "activity_main.xml"), "w", encoding="utf-8") as f:
+              f.write(main_xml)
 
-          out_path = "app/src/main/res/layout/activity_main.xml"
-          with open(out_path, "w", encoding="utf-8") as f:
-              f.write(layout_xml)
-          print(f"Generated {out_path} with {len(elements)} elements")
+          active_idx = 0
+          if active_page_id_in:
+              for idx, p in enumerate(nav_pages):
+                  if p["id"] == active_page_id_in:
+                      active_idx = idx
+                      break
+
+          nav_payload = {
+              "activeIndex": active_idx,
+              "pages": nav_pages,
+          }
+          with open(os.path.join(assets_dir, "pages_nav.json"), "w", encoding="utf-8") as f:
+              json.dump(nav_payload, f, ensure_ascii=False, indent=2)
+
+          print(f"Generated {len(nav_pages)} pages -> activity_main.xml + pages_nav.json")
           EOF
 
       - name: Normalize MainActivity.kt
