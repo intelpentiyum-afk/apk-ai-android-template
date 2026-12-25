@@ -507,12 +507,90 @@ jobs:
           ${PKG:-package com.example.apkai}
 
           import android.os.Bundle
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.ViewFlipper
+          import androidx.activity.OnBackPressedCallback
           import androidx.appcompat.app.AppCompatActivity
+          import org.json.JSONObject
 
           class MainActivity : AppCompatActivity() {
+              private val history = ArrayDeque<Int>()
+              private var flipper: ViewFlipper? = null
+
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   setContentView(R.layout.activity_main)
+
+                  val vf = findViewById<ViewFlipper>(R.id.page_flipper) ?: return
+                  flipper = vf
+
+                  val navJson = runCatching {
+                      assets.open("pages_nav.json").bufferedReader().use { it.readText() }
+                  }.getOrNull() ?: return
+
+                  val root = runCatching { JSONObject(navJson) }.getOrNull() ?: return
+                  val pagesArr = root.optJSONArray("pages") ?: return
+                  val pageIndexById = HashMap<String, Int>()
+
+                  for (i in 0 until pagesArr.length()) {
+                      val pageObj = pagesArr.optJSONObject(i) ?: continue
+                      val id = pageObj.optString("id", "")
+                      if (id.isNotEmpty()) {
+                          pageIndexById[id] = i
+                      }
+                  }
+
+                  val activeIndex = root.optInt("activeIndex", 0)
+                      .coerceIn(0, (vf.childCount - 1).coerceAtLeast(0))
+                  vf.displayedChild = activeIndex
+
+                  for (pageIdx in 0 until pagesArr.length()) {
+                      val pageObj = pagesArr.optJSONObject(pageIdx) ?: continue
+                      val routes = pageObj.optJSONArray("routes") ?: continue
+                      val pageRoot = vf.getChildAt(pageIdx) ?: continue
+
+                      for (rIdx in 0 until routes.length()) {
+                          val route = routes.optJSONObject(rIdx) ?: continue
+                          val viewIdName = route.optString("viewId", "")
+                          val targetPageId = route.optString("targetPageId", "")
+                          val targetIdx = pageIndexById[targetPageId] ?: continue
+
+                          val resId = resources.getIdentifier(viewIdName, "id", packageName)
+                          if (resId == 0) continue
+
+                          val targetView = findViewByIdInHierarchy(pageRoot, resId) ?: continue
+                          targetView.setOnClickListener {
+                              val current = vf.displayedChild
+                              if (current != targetIdx) {
+                                  history.addLast(current)
+                                  vf.displayedChild = targetIdx
+                              }
+                          }
+                      }
+                  }
+
+                  onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+                      override fun handleOnBackPressed() {
+                          if (history.isNotEmpty()) {
+                              vf.displayedChild = history.removeLast()
+                          } else {
+                              isEnabled = false
+                              onBackPressedDispatcher.onBackPressed()
+                          }
+                      }
+                  })
+              }
+
+              private fun findViewByIdInHierarchy(root: View, targetId: Int): View? {
+                  if (root.id == targetId) return root
+                  if (root is ViewGroup) {
+                      for (i in 0 until root.childCount) {
+                          val found = findViewByIdInHierarchy(root.getChildAt(i), targetId)
+                          if (found != null) return found
+                      }
+                  }
+                  return null
               }
           }
           EOF
